@@ -33,6 +33,58 @@ interface VideoJobResultResponse {
   annotated_video_path?: string;
 }
 
+// People counting (entry/exit) types
+interface PeopleUploadRequest {
+  file: File;
+  confidence_threshold?: number;
+  /**
+   * Optional custom counting line as "x1,y1,x2,y2".
+   * If omitted or invalid, backend falls back to default horizontal midline.
+   */
+  line?: string;
+  /**
+   * Process every Nth frame for performance (default 1 = every frame).
+   */
+  frame_stride?: number;
+  return_annotated?: boolean;
+}
+
+interface PeopleJobCreateResponse {
+  job_id: string;
+  status: string;
+}
+
+interface PeopleJobStatusResponse {
+  job_id: string;
+  status: string;
+  progress: number;
+  message?: string;
+  analytics?: any;
+}
+
+interface PeopleJobResultResponse {
+  job_id: string;
+  status: string;
+  analytics: {
+    total_in?: number;
+    total_out?: number;
+    current_occupancy?: number;
+    events?: Array<{
+      track_id: number;
+      event: 'in' | 'out';
+      frame: number;
+      confidence: number;
+    }>;
+    fps?: number;
+    processed_frames?: number;
+    frame_stride?: number;
+    line?: [number, number][];
+    annotated_video_path?: string;
+    [key: string]: any;
+  };
+  annotated_video_path?: string;
+}
+
 interface ImageAnalysisResponse {
   timestamp: string;
   image_info: {
@@ -176,6 +228,36 @@ class ApiService {
     }
   }
 
+  // Upload and process video for people entry/exit counting
+  async uploadPeople(request: PeopleUploadRequest): Promise<PeopleJobCreateResponse> {
+    const formData = new FormData();
+    formData.append('file', request.file);
+    formData.append('confidence_threshold', request.confidence_threshold?.toString() || '0.35');
+    if (request.line) {
+      formData.append('line', request.line);
+    }
+    if (request.frame_stride !== undefined) {
+      formData.append('frame_stride', request.frame_stride.toString());
+    }
+    formData.append('return_annotated', (request.return_annotated ?? true).toString());
+
+    try {
+      const response = await fetch(`${this.baseUrl}/people/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+
+      return await response.json();
+    } catch (error) {
+      console.error('People video upload failed:', error);
+      throw error;
+    }
+  }
+
   // Get video processing status
   async getVideoStatus(jobId: string): Promise<VideoJobStatusResponse> {
     try {
@@ -190,6 +272,20 @@ class ApiService {
     }
   }
 
+  // Get people counting processing status
+  async getPeopleStatus(jobId: string): Promise<PeopleJobStatusResponse> {
+    try {
+      const response = await fetch(`${this.baseUrl}/people/status/${jobId}`);
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Get people status failed:', error);
+      throw error;
+    }
+  }
+
   // Get video processing result
   async getVideoResult(jobId: string): Promise<VideoJobResultResponse> {
     try {
@@ -200,6 +296,20 @@ class ApiService {
       return await response.json();
     } catch (error) {
       console.error('Get video result failed:', error);
+      throw error;
+    }
+  }
+
+  // Get people counting result
+  async getPeopleResult(jobId: string): Promise<PeopleJobResultResponse> {
+    try {
+      const response = await fetch(`${this.baseUrl}/people/result/${jobId}`);
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Get people result failed:', error);
       throw error;
     }
   }

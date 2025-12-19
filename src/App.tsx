@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { Video, Upload, BarChart3, Store, Camera } from 'lucide-react';
+import { Video, Upload, BarChart3, Store, Camera, Users } from 'lucide-react';
 import { Dashboard } from './components/Dashboard';
 import { UploadPage } from './components/UploadPage';
 import { ComparisonPage } from './components/ComparisonPage';
 import { StoresPage } from './components/StoresPage';
 import { RealTimeAnalysis } from './components/RealTimeAnalysis';
+import { PeopleCountingPage } from './components/PeopleCountingPage';
 
-type TabType = 'dashboard' | 'upload' | 'comparison' | 'stores' | 'realtime';
+type TabType = 'dashboard' | 'upload' | 'comparison' | 'stores' | 'realtime' | 'people';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabType>('stores');
@@ -68,6 +69,19 @@ export default function App() {
             </div>
           </button>
           <button
+            onClick={() => setActiveTab('people')}
+            className={`py-4 px-2 border-b-2 transition-colors ${
+              activeTab === 'people'
+                ? 'border-blue-500 text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4" />
+              People Count
+            </div>
+          </button>
+          <button
             onClick={() => setActiveTab('comparison')}
             className={`py-4 px-2 border-b-2 transition-colors ${
               activeTab === 'comparison'
@@ -113,6 +127,7 @@ export default function App() {
       <main className="p-6">
         {activeTab === 'dashboard' && <Dashboard />}
         {activeTab === 'upload' && <UploadPage selectedStore={selectedStore} />}
+        {activeTab === 'people' && <PeopleCountingPage selectedStore={selectedStore} />}
         {activeTab === 'comparison' && <ComparisonPage />}
         {activeTab === 'stores' && <StoresPage />}
         {activeTab === 'realtime' && <RealTimeAnalysis />}

@@ -19,7 +19,7 @@ except ImportError as e:
     logger = logging.getLogger(__name__)
     logger.warning(f"❌ DeepFace not available: {e}")
 
-from base_detector import BaseDetector, DetectionResult
+from .base_detector import BaseDetector, DetectionResult
 
 class DeepFaceMTCNNDetector(BaseDetector):
     """DeepFace detector using MTCNN backend"""

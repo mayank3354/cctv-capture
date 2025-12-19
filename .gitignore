@@ -1,6 +1,8 @@
 # Dependencies
 node_modules/
 backend/web-venv/
+backend/venv/
+venv/
 __pycache__/
 *.pyc
 *.pyo
@@ -45,6 +47,29 @@ tmp/
 backend/tmp/
 .DS_Store
 *.tmp
+
+# Planning and documentation files
+PLAN-*.md
+*PLAN*.md
+*.plan.md
+
+# ML Models (YOLO, etc.)
+*.pt
+*.onnx
+*.pth
+*.h5
+*.pb
+
+# Video files (large test files)
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+*.flv
+
+# Cursor IDE
+.cursor/
 
 # Python
 .pytest_cache/

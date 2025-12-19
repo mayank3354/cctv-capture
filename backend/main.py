@@ -17,14 +17,15 @@ import logging
 import base64
 from datetime import datetime
 from pydantic import BaseModel
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Tuple
 import os
 import uuid
 import asyncio
 import threading
 
-from deepface_detector import DeepFaceMTCNNDetector
-from image_annotation import draw_face_detection_results, draw_detection_summary, annotate_video_frame
+from .deepface_detector import DeepFaceMTCNNDetector
+from .image_annotation import draw_face_detection_results, draw_detection_summary, annotate_video_frame
+from .people_counter import PeopleCounter
 
 # Configure logging
 logging.basicConfig(
@@ -56,8 +57,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Initialize detector
+# Initialize detectors
 detector = DeepFaceMTCNNDetector()
+people_counter = PeopleCounter()
 logger.info("Initializing DeepFace MTCNN detector...")
 if detector.initialize():
     logger.info("✅ Detector initialized successfully")
@@ -96,7 +98,18 @@ class VideoJobCreateResponse(BaseModel):
     job_id: str
     status: str
 
+class PeopleJobCreateResponse(BaseModel):
+    job_id: str
+    status: str
+
 class VideoJobStatusResponse(BaseModel):
+    job_id: str
+    status: str
+    progress: float
+    message: Optional[str] = None
+    analytics: Optional[dict] = None
+
+class PeopleJobStatusResponse(BaseModel):
     job_id: str
     status: str
     progress: float
@@ -109,6 +122,12 @@ class VideoJobResultResponse(BaseModel):
     analytics: dict
     annotated_video_path: Optional[str]
 
+class PeopleJobResultResponse(BaseModel):
+    job_id: str
+    status: str
+    analytics: dict
+    annotated_video_path: Optional[str]
+
 # WebSocket connection management
 active_connections: Dict[str, WebSocket] = {}
 
@@ -116,6 +135,31 @@ active_connections: Dict[str, WebSocket] = {}
 JOBS: Dict[str, dict] = {}
 TMP_DIR = os.path.join(os.path.dirname(__file__), "tmp")
 os.makedirs(TMP_DIR, exist_ok=True)
+PEOPLE_TMP_DIR = os.path.join(TMP_DIR, "people")
+os.makedirs(PEOPLE_TMP_DIR, exist_ok=True)
+PEOPLE_JOBS: Dict[str, dict] = {}
+
+def parse_line_param(line_param: Optional[str]) -> Optional[List[Tuple[int, int]]]:
+    """
+    Parse a line definition from a comma-separated string: x1,y1,x2,y2.
+
+    Returns:
+        A list of two (x, y) tuples if parsing succeeds, otherwise None.
+        When None is returned, the PeopleCounter will fall back to its
+        internal default counting line.
+    """
+    if not line_param:
+        return None
+    try:
+        parts = [int(float(x.strip())) for x in line_param.split(",")]
+        if len(parts) != 4:
+            return None
+        # Ignore degenerate lines where both points are identical
+        if parts[0] == parts[2] and parts[1] == parts[3]:
+            return None
+        return [(parts[0], parts[1]), (parts[2], parts[3])]
+    except Exception:
+        return None
 
 
 class ConnectionManager:
@@ -177,7 +221,11 @@ async def root():
             "GET /detector/info": "Get detector information",
             "GET /performance": "Get performance statistics",
             "POST /realtime/analyze": "Analyze single frame in real-time",
-            "WS /ws/{job_id}": "WebSocket for real-time updates"
+            "WS /ws/{job_id}": "WebSocket for real-time updates",
+            "POST /people/upload": "Upload video for people entry/exit counting",
+            "GET /people/status/{job_id}": "Get people counting job status",
+            "GET /people/result/{job_id}": "Get people counting job result",
+            "GET /people/download/{job_id}": "Download annotated people counting video"
         }
     }
 
@@ -1163,6 +1211,107 @@ async def cleanup_old_jobs(older_than_hours: int = 24):
 @app.get("/video/download/{job_id}")
 async def download_video(job_id: str):
     job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    path = job.get("annotated_video_path")
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Annotated video not found")
+    return FileResponse(path, media_type="video/mp4", filename=os.path.basename(path))
+
+
+# ----------------------------
+# People counting (entry/exit)
+# ----------------------------
+
+
+def _process_people_job(job_id: str, input_path: str, confidence_threshold: float = 0.35, line_param: Optional[str] = None,
+                        frame_stride: int = 1, return_annotated: bool = True):
+    try:
+        PEOPLE_JOBS[job_id]["status"] = "processing"
+        PEOPLE_JOBS[job_id]["progress"] = 10.0
+        parsed_line = parse_line_param(line_param)
+
+        analytics = people_counter.process_video(
+            input_path=input_path,
+            out_dir=PEOPLE_TMP_DIR,
+            confidence_threshold=confidence_threshold,
+            line=parsed_line,
+            frame_stride=frame_stride,
+            return_annotated=return_annotated,
+        )
+
+        PEOPLE_JOBS[job_id].update(
+            status="completed",
+            progress=100.0,
+            analytics=analytics,
+            annotated_video_path=analytics.get("annotated_video_path"),
+        )
+    except Exception as e:
+        logger.exception("People counting job failed")
+        PEOPLE_JOBS[job_id].update(status="error", message=str(e))
+
+
+@app.post("/people/upload", response_model=PeopleJobCreateResponse)
+async def upload_people(background_tasks: BackgroundTasks, file: UploadFile = File(...),
+                        confidence_threshold: float = 0.35,
+                        line: Optional[str] = None,
+                        frame_stride: int = 1,
+                        return_annotated: bool = True):
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename")
+    suffix = os.path.splitext(file.filename)[1].lower()
+    if suffix not in [".mp4", ".mov", ".avi", ".mkv", ".webm"]:
+        raise HTTPException(status_code=400, detail="Unsupported video format")
+
+    job_id = str(uuid.uuid4())
+    input_path = os.path.join(PEOPLE_TMP_DIR, f"{job_id}{suffix}")
+    with open(input_path, "wb") as f:
+        f.write(await file.read())
+
+    PEOPLE_JOBS[job_id] = {
+        "status": "queued",
+        "progress": 0.0,
+        "message": None,
+        "created_at": datetime.now().isoformat(),
+        "input_path": input_path,
+    }
+
+    background_tasks.add_task(_process_people_job, job_id, input_path, confidence_threshold, line, frame_stride, return_annotated)
+    return PeopleJobCreateResponse(job_id=job_id, status="queued")
+
+
+@app.get("/people/status/{job_id}", response_model=PeopleJobStatusResponse)
+async def get_people_status(job_id: str):
+    job = PEOPLE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return PeopleJobStatusResponse(
+        job_id=job_id,
+        status=job.get("status", "unknown"),
+        progress=float(job.get("progress", 0.0)),
+        message=job.get("message"),
+        analytics=job.get("analytics"),
+    )
+
+
+@app.get("/people/result/{job_id}", response_model=PeopleJobResultResponse)
+async def get_people_result(job_id: str):
+    job = PEOPLE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Job not completed")
+    return PeopleJobResultResponse(
+        job_id=job_id,
+        status=job.get("status"),
+        analytics=job.get("analytics") or {},
+        annotated_video_path=job.get("annotated_video_path"),
+    )
+
+
+@app.get("/people/download/{job_id}")
+async def download_people_video(job_id: str):
+    job = PEOPLE_JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     path = job.get("annotated_video_path")
