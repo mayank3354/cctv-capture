@@ -413,3 +413,4 @@ export function PeopleCountingPage({ selectedStore }: PeopleCountingPageProps) {
   );
 }
 
+
