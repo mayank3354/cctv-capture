@@ -11,6 +11,8 @@ interface VideoUploadRequest {
   file: File;
   confidence_threshold?: number;
   return_annotated?: boolean;
+  frame_stride?: number;
+  model?: string; // 'deepface' or 'insightface'
 }
 
 interface VideoJobCreateResponse {
@@ -210,6 +212,8 @@ class ApiService {
     formData.append('file', request.file);
     formData.append('confidence_threshold', request.confidence_threshold?.toString() || '0.7');
     formData.append('return_annotated', (request.return_annotated || true).toString());
+    formData.append('frame_stride', request.frame_stride?.toString() || '1');
+    formData.append('model', request.model || 'deepface');
 
     try {
       const response = await fetch(`${this.baseUrl}/video/upload`, {

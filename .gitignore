@@ -42,31 +42,63 @@ pnpm-debug.log*
 /coverage
 /.nyc_output
 
-# Temporary files
+# Temporary files and uploads
 tmp/
 backend/tmp/
-.DS_Store
 *.tmp
+uploads/
+backend/uploads/
+.DS_Store
 
-# Planning and documentation files
-PLAN-*.md
-*PLAN*.md
-*.plan.md
+# Documentation and markdown files (ignore all .md files)
+*.md
 
-# ML Models (YOLO, etc.)
+# ML Models and weights (YOLO, DeepFace, InsightFace, etc.)
 *.pt
 *.onnx
 *.pth
 *.h5
 *.pb
+*.weights
+*.ckpt
+*.safetensors
+*.bin
+*.tflite
+*.mlmodel
+*.pkl
+*.joblib
+*.model
+models/
+*.model/
+checkpoints/
+weights/
+# InsightFace models
+.insightface/
+insightface_models/
+buffalo_*/
+antelopev2/
+# DeepFace models
+.deepface/
+deepface_models/
+# YOLO models
+yolov*.pt
+yolo*.weights
 
-# Video files (large test files)
+# Video files (large test files and uploads)
 *.mp4
 *.avi
 *.mov
 *.mkv
 *.webm
 *.flv
+*.wmv
+*.m4v
+*.3gp
+*.ogv
+videos/
+video/
+test_videos/
+sample_videos/
 
 # Cursor IDE
 .cursor/

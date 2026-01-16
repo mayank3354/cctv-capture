@@ -51,6 +51,7 @@ export function UploadPage({ selectedStore }: UploadPageProps) {
   const [jobId, setJobId] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingProgress, setProcessingProgress] = useState(0);
+  const [selectedModel, setSelectedModel] = useState<'deepface' | 'insightface'>('insightface');
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -198,7 +199,8 @@ export function UploadPage({ selectedStore }: UploadPageProps) {
       const uploadResult = await apiService.uploadVideo({
         file: file,
         confidence_threshold: 0.7,
-        return_annotated: true
+        return_annotated: true,
+        model: selectedModel
       });
       
       setJobId(uploadResult.job_id);
@@ -371,6 +373,28 @@ export function UploadPage({ selectedStore }: UploadPageProps) {
                 <X className="w-5 h-5" />
               </button>
             </div>
+            
+            {/* Model Selection */}
+            <div className="bg-slate-700/30 rounded-lg p-4">
+              <label className="block text-slate-300 text-sm font-medium mb-2">
+                Detection Model
+              </label>
+              <select
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value as 'deepface' | 'insightface')}
+                disabled={isUploading}
+                className="w-full bg-slate-700 border border-slate-600 text-white rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+              >
+                <option value="insightface">InsightFace (Recommended - More Accurate)</option>
+                <option value="deepface">DeepFace MTCNN (Legacy)</option>
+              </select>
+              <p className="text-slate-400 text-xs mt-2">
+                {selectedModel === 'insightface' 
+                  ? 'InsightFace provides better accuracy for age and gender detection with faster processing.'
+                  : 'DeepFace MTCNN is the legacy model with good accuracy but slower processing.'}
+              </p>
+            </div>
+            
             <div className="flex gap-3">
               <Button
                 onClick={resetUpload}
@@ -561,32 +585,65 @@ export function UploadPage({ selectedStore }: UploadPageProps) {
                 </div>
               </div>
               
-              {/* Detailed Results */}
-              <div>
-                <h4 className="text-white mb-2">Detailed Detection Results</h4>
-                <div className="max-h-60 overflow-y-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-slate-600/30">
-                      <tr>
-                        <th className="text-left p-2">Face ID</th>
-                        <th className="text-left p-2">Age</th>
-                        <th className="text-left p-2">Gender</th>
-                        <th className="text-left p-2">Confidence</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {analysisResult.detections.map((detection) => (
-                        <tr key={detection.face_id} className="border-b border-slate-600/30">
-                          <td className="p-2 text-slate-300">#{detection.face_id}</td>
-                          <td className="p-2 text-slate-300">{detection.age.range}</td>
-                          <td className="p-2 text-slate-300">{detection.gender.prediction}</td>
-                          <td className="p-2 text-slate-300">{Math.round(detection.overall_confidence * 100)}%</td>
+              {/* Unique Faces List */}
+              {analysisResult.analytics.uniqueFacesList && analysisResult.analytics.uniqueFacesList.length > 0 && (
+                <div>
+                  <h4 className="text-white mb-2">Unique Faces Detected</h4>
+                  <div className="max-h-60 overflow-y-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-600/30">
+                        <tr>
+                          <th className="text-left p-2">Face ID</th>
+                          <th className="text-left p-2">Age</th>
+                          <th className="text-left p-2">Gender</th>
+                          <th className="text-left p-2">Detection Count</th>
+                          <th className="text-left p-2">Confidence</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {analysisResult.analytics.uniqueFacesList.map((face: any) => (
+                          <tr key={face.face_id} className="border-b border-slate-600/30">
+                            <td className="p-2 text-slate-300">#{face.face_id}</td>
+                            <td className="p-2 text-slate-300">{face.age}</td>
+                            <td className="p-2 text-slate-300">{face.gender}</td>
+                            <td className="p-2 text-slate-300">{face.detection_count}</td>
+                            <td className="p-2 text-slate-300">{Math.round(face.confidence * 100)}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
+              )}
+              
+              {/* Fallback for old format */}
+              {(!analysisResult.analytics.uniqueFacesList || analysisResult.analytics.uniqueFacesList.length === 0) && analysisResult.detections && analysisResult.detections.length > 0 && (
+                <div>
+                  <h4 className="text-white mb-2">Detection Results</h4>
+                  <div className="max-h-60 overflow-y-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-600/30">
+                        <tr>
+                          <th className="text-left p-2">Face ID</th>
+                          <th className="text-left p-2">Age</th>
+                          <th className="text-left p-2">Gender</th>
+                          <th className="text-left p-2">Confidence</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {analysisResult.detections.map((detection) => (
+                          <tr key={detection.face_id} className="border-b border-slate-600/30">
+                            <td className="p-2 text-slate-300">#{detection.face_id}</td>
+                            <td className="p-2 text-slate-300">{detection.age.range}</td>
+                            <td className="p-2 text-slate-300">{detection.gender.prediction}</td>
+                            <td className="p-2 text-slate-300">{Math.round(detection.overall_confidence * 100)}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
             
             {analysisResult.annotated_image_base64 && (

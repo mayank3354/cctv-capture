@@ -23,7 +23,8 @@ import uuid
 import asyncio
 import threading
 
-from .deepface_detector import DeepFaceMTCNNDetector
+from .deepface_detector import DeepFaceMTCNNDetector, FaceTracker
+from .insightface_detector import InsightFaceDetector
 from .image_annotation import draw_face_detection_results, draw_detection_summary, annotate_video_frame
 from .people_counter import PeopleCounter
 
@@ -58,7 +59,7 @@ app.add_middleware(
 )
 
 # Initialize detectors
-detector = DeepFaceMTCNNDetector()
+detector = DeepFaceMTCNNDetector()  # Global detector for legacy endpoints
 people_counter = PeopleCounter()
 logger.info("Initializing DeepFace MTCNN detector...")
 if detector.initialize():
@@ -68,6 +69,34 @@ if detector.initialize():
     detector.warmup()
 else:
     logger.error("❌ Failed to initialize detector")
+
+# Detector factory function
+def create_detector(model_name: str = 'deepface'):
+    """
+    Factory function to create face detectors based on model name
+    
+    Args:
+        model_name: 'deepface' or 'insightface'
+        
+    Returns:
+        Initialized detector instance
+    """
+    if model_name.lower() == 'insightface':
+        logger.info("Creating InsightFace detector...")
+        detector_instance = InsightFaceDetector(model_pack='buffalo_l', det_size=(640, 640))
+    else:
+        logger.info("Creating DeepFace MTCNN detector...")
+        detector_instance = DeepFaceMTCNNDetector()
+    
+    if detector_instance.initialize():
+        logger.info(f"✅ {model_name} detector initialized successfully")
+        # Warmup detector
+        logger.info(f"Warming up {model_name} detector...")
+        detector_instance.warmup()
+        return detector_instance
+    else:
+        logger.error(f"❌ Failed to initialize {model_name} detector")
+        raise RuntimeError(f"Failed to initialize {model_name} detector")
 
 # Pydantic models
 class ImageAnalysisRequest(BaseModel):
@@ -828,7 +857,14 @@ async def realtime_analyze(request: RealTimeAnalysisRequest):
         logger.error(f"Error processing real-time frame: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error processing frame: {str(e)}")
 
-def _process_video_job(job_id: str, input_path: str, confidence_threshold: float = 0.7, return_annotated: bool = True):
+def _process_video_job(
+    job_id: str,
+    input_path: str,
+    confidence_threshold: float = 0.7,
+    return_annotated: bool = True,
+    frame_stride: int = 1,
+    model: str = 'deepface',
+):
     """
     Process video file with face detection and annotation
     
@@ -875,17 +911,53 @@ def _process_video_job(job_id: str, input_path: str, confidence_threshold: float
         else:
             writer = None
 
+        # Create detector based on model selection
+        try:
+            detector_instance = create_detector(model)
+        except Exception as e:
+            logger.error(f"Failed to create detector: {e}")
+            JOBS[job_id].update(status="error", message=f"Failed to initialize {model} detector")
+            queue_websocket_update(job_id, {
+                "status": "error",
+                "message": f"Failed to initialize {model} detector"
+            })
+            cap.release()
+            return
+        
+        # Decide how densely to sample frames:
+        # - If caller passes frame_stride > 1, honor it.
+        # - Otherwise, automatically derive a stride so we process at most ~60 frames,
+        #   similar to people counting (good trade-off between speed and accuracy).
+        if frame_stride and frame_stride > 1:
+            sample_stride = frame_stride
+        else:
+            TARGET_MAX_SAMPLES = 60
+            if total_frames > 0:
+                sample_stride = max(1, total_frames // TARGET_MAX_SAMPLES)
+            else:
+                sample_stride = 1
+
+        # Initialize face tracker
+        # Use embeddings for InsightFace (more accurate), spatial for DeepFace
+        # Higher thresholds = more conservative = fewer duplicate IDs
+        use_embeddings = (model.lower() == 'insightface')
+        face_tracker = FaceTracker(
+            iou_threshold=0.5,  # Higher threshold (0.5 instead of 0.3) - requires more overlap to match
+            max_frames_missing=15,  # Shorter memory (15 frames instead of 30)
+            embedding_threshold=0.6,  # Higher similarity required for embedding match
+            use_embeddings=use_embeddings
+        )
+        
         analytics = {
             "totalFaces": 0,
             "ageDistribution": {},
             "genderDistribution": {"male": 0, "female": 0},
             "averageFaces": 0,
             "processedFrames": 0,
+            "frame_stride": sample_stride,
         }
 
         frame_idx = 0
-        faces_sum = 0
-        sample_stride = 1  # Process every frame (can be adjusted for performance)
 
         while True:
             ret, frame = cap.read()
@@ -900,7 +972,7 @@ def _process_video_job(job_id: str, input_path: str, confidence_threshold: float
                     writer.write(frame)  # Write original frame
                 continue
 
-            if not detector.is_ready():
+            if not detector_instance.is_ready():
                 JOBS[job_id].update(status="error", message="Detector not ready")
                 queue_websocket_update(job_id, {
                     "status": "error",
@@ -908,38 +980,117 @@ def _process_video_job(job_id: str, input_path: str, confidence_threshold: float
                 })
                 break
 
-            # Detect faces (returns DetectionResult objects)
-            detection_results = detector.detect_faces(frame)
-            
-            # Convert DetectionResult to dict and filter by confidence
-            results_dict = [r.to_dict() for r in detection_results]
-            filtered = [r for r in results_dict if r.get('confidence', 0) >= confidence_threshold]
+            # Use face detection with embeddings if InsightFace, otherwise simple detection
+            try:
+                if use_embeddings and hasattr(detector_instance, 'get_face_embeddings'):
+                    # Try to get embeddings for better tracking (InsightFace)
+                    try:
+                        face_data_list = detector_instance.get_face_embeddings(frame)
+                        
+                        # Track using embeddings
+                        current_frame_faces = []
+                        for face_data in face_data_list:
+                            if face_data.get('confidence', 0) >= confidence_threshold:
+                                face_data['frame_idx'] = frame_idx
+                                bbox = face_data['bbox']
+                                embedding = face_data.get('embedding')
+                                
+                                face_id = face_tracker.track_face_with_embedding(
+                                    embedding, bbox, face_data
+                                )
+                                
+                                current_frame_faces.append({
+                                    'face_id': face_id,
+                                    'bbox': bbox,
+                                    'age': face_data.get('age', 'Unknown'),
+                                    'gender': face_data.get('gender', 'Unknown'),
+                                    'confidence': face_data.get('confidence', 0.5)
+                                })
+                                
+                                # Log detected face demographics for debugging
+                                if frame_idx % (sample_stride * 10) == 0:  # Log every 10th processed frame
+                                    logger.info(f"Frame {frame_idx}: Face ID {face_id} - Age: {face_data.get('age')}, Gender: {face_data.get('gender')}, Confidence: {face_data.get('confidence', 0):.2f}")
+                    except Exception as embedding_error:
+                        logger.warning(f"Embedding tracking failed, falling back to spatial: {embedding_error}")
+                        # Fallback to simple detection
+                        detection_results = detector_instance.detect_faces(frame)
+                        results_dict = [r.to_dict() for r in detection_results]
+                        filtered = [r for r in results_dict if r.get('confidence', 0) >= confidence_threshold]
+                        
+                        current_frame_faces = []
+                        for result in filtered:
+                            bbox = result.get('bbox', [0, 0, 0, 0])
+                            face_data = {
+                                'bbox': bbox,
+                                'age': result.get('age', 'Unknown'),
+                                'gender': result.get('gender', 'Unknown'),
+                                'confidence': result.get('confidence', 0.5),
+                                'frame_idx': frame_idx
+                            }
+                            face_id = face_tracker.track_face_spatial(bbox, face_data)
+                            current_frame_faces.append({
+                                'face_id': face_id,
+                                'bbox': bbox,
+                                'age': face_data['age'],
+                                'gender': face_data['gender'],
+                                'confidence': face_data['confidence']
+                            })
+                            
+                            # Log detected face demographics for debugging
+                            if frame_idx % (sample_stride * 10) == 0:  # Log every 10th processed frame
+                                logger.info(f"Frame {frame_idx}: Face ID {face_id} (fallback) - Age: {face_data['age']}, Gender: {face_data['gender']}, Confidence: {face_data['confidence']:.2f}")
+                        
+                        # Log detected face demographics for debugging
+                        if frame_idx % (sample_stride * 10) == 0:  # Log every 10th processed frame
+                            logger.info(f"Frame {frame_idx}: Face ID {face_id} - Age: {face_data['age']}, Gender: {face_data['gender']}, Confidence: {face_data['confidence']:.2f}")
+                else:
+                    # Simple spatial tracking for DeepFace
+                    detection_results = detector_instance.detect_faces(frame)
+                    results_dict = [r.to_dict() for r in detection_results]
+                    filtered = [r for r in results_dict if r.get('confidence', 0) >= confidence_threshold]
+                
+                # Track unique faces using spatial overlap (simpler and more reliable)
+                current_frame_faces = []
+                for result in filtered:
+                    bbox = result.get('bbox', [0, 0, 0, 0])
+                    age = result.get('age', 'Unknown')
+                    gender = result.get('gender', 'Unknown')
+                    confidence = result.get('confidence', 0.5)
+                    
+                    # Create face data for tracking
+                    face_data = {
+                        'bbox': bbox,
+                        'age': age,
+                        'gender': gender,
+                        'confidence': confidence,
+                        'frame_idx': frame_idx
+                    }
+                    
+                    # Track using spatial overlap
+                    face_id = face_tracker.track_face_spatial(bbox, face_data)
+                    
+                    current_frame_faces.append({
+                        'face_id': face_id,
+                        'bbox': bbox,
+                        'age': age,
+                        'gender': gender,
+                        'confidence': confidence
+                    })
+                    
+            except Exception as e:
+                logger.error(f"Face detection failed for frame {frame_idx}: {e}")
+                current_frame_faces = []
 
-            faces_sum += len(filtered)
             analytics["processedFrames"] += 1
-
-            # Update analytics
-            for r in filtered:
-                age = str(r.get('age', 'N/A'))
-                gender = (r.get('gender') or '').lower()
-                
-                if age not in analytics["ageDistribution"]:
-                    analytics["ageDistribution"][age] = 0
-                analytics["ageDistribution"][age] += 1
-                
-                if 'male' in gender and 'female' not in gender:
-                    analytics["genderDistribution"]["male"] += 1
-                elif 'female' in gender:
-                    analytics["genderDistribution"]["female"] += 1
 
             # Annotate frame if writer is available
             if writer is not None:
-                if filtered:
-                    # Prepare detections for annotation
+                if current_frame_faces:
+                    # Prepare detections for annotation with face IDs
                     timestamp = frame_idx / fps if fps > 0 else 0
                     faces_for_annotation = []
-                    for r in filtered:
-                        bbox = r.get('bbox', [0, 0, 0, 0])
+                    for face in current_frame_faces:
+                        bbox = face['bbox']
                         faces_for_annotation.append({
                             'bounding_box': {
                                 'x': int(bbox[0]),
@@ -947,13 +1098,29 @@ def _process_video_job(job_id: str, input_path: str, confidence_threshold: float
                                 'width': int(bbox[2]),
                                 'height': int(bbox[3])
                             },
-                            'age': r.get('age', 'N/A'),
-                            'gender': r.get('gender', 'N/A'),
-                            'confidence': r.get('confidence', 0.0)
+                            'age': face['age'],
+                            'gender': face['gender'],
+                            'confidence': face['confidence'],
+                            'face_id': face['face_id']
                         })
                     
-                    # Draw face detections
+                    # Draw face detections with IDs
                     annotated_frame = draw_face_detection_results(frame, faces_for_annotation)
+                    
+                    # Add face IDs on bounding boxes
+                    for face in faces_for_annotation:
+                        bbox = face['bounding_box']
+                        x, y = bbox['x'], bbox['y']
+                        face_id = face.get('face_id', '?')
+                        cv2.putText(
+                            annotated_frame,
+                            f"ID:{face_id}",
+                            (x, y - 10),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5,
+                            (0, 255, 255),  # Yellow for face IDs
+                            2
+                        )
                     
                     # Add frame info overlay
                     info_text = f"Frame {frame_idx} | t={timestamp:.2f}s"
@@ -967,8 +1134,9 @@ def _process_video_job(job_id: str, input_path: str, confidence_threshold: float
                         2
                     )
                     
-                    # Add detection count
-                    count_text = f"Faces: {len(filtered)}"
+                    # Add unique faces count
+                    unique_count = len(face_tracker.tracked_faces)
+                    count_text = f"Unique Faces: {unique_count} | This Frame: {len(current_frame_faces)}"
                     cv2.putText(
                         annotated_frame,
                         count_text,
@@ -977,30 +1145,6 @@ def _process_video_job(job_id: str, input_path: str, confidence_threshold: float
                         0.6,
                         (255, 255, 255),
                         2
-                    )
-                    
-                    # Add summary overlay
-                    frame_analytics = {
-                        "totalFaces": len(filtered),
-                        "ageDistribution": {},
-                        "genderDistribution": {"male": 0, "female": 0}
-                    }
-                    for r in filtered:
-                        age = str(r.get('age', 'N/A'))
-                        gender = (r.get('gender') or '').lower()
-                        if age not in frame_analytics["ageDistribution"]:
-                            frame_analytics["ageDistribution"][age] = 0
-                        frame_analytics["ageDistribution"][age] += 1
-                        if 'male' in gender and 'female' not in gender:
-                            frame_analytics["genderDistribution"]["male"] += 1
-                        elif 'female' in gender:
-                            frame_analytics["genderDistribution"]["female"] += 1
-                    
-                    annotated_frame = draw_detection_summary(
-                        annotated_frame,
-                        len(filtered),
-                        frame_analytics,
-                        "bottom_right"
                     )
                     
                     writer.write(annotated_frame)
@@ -1021,7 +1165,7 @@ def _process_video_job(job_id: str, input_path: str, confidence_threshold: float
                         "message": f"Processing frame {frame_idx}/{total_frames}",
                         "current_frame": frame_idx,
                         "total_frames": total_frames,
-                        "faces_in_frame": len(filtered),
+                        "faces_in_frame": len(current_frame_faces),
                         "timestamp": datetime.now().isoformat()
                     })
                 
@@ -1032,9 +1176,35 @@ def _process_video_job(job_id: str, input_path: str, confidence_threshold: float
             writer.release()
             logger.info(f"Annotated video saved to: {out_path}")
 
-        # Finalize analytics
-        analytics["totalFaces"] = faces_sum
-        analytics["averageFaces"] = (faces_sum / analytics["processedFrames"]) if analytics["processedFrames"] > 0 else 0
+        # Log all tracked faces before cleanup
+        logger.info(f"Total tracked faces before cleanup: {len(face_tracker.tracked_faces)}")
+        for fid, fdata in face_tracker.tracked_faces.items():
+            ages = fdata.get('ages', [])
+            genders = fdata.get('genders', [])
+            det_count = fdata.get('detection_count', 0)
+            logger.info(f"  Face ID {fid}: {det_count} detections, ages={ages}, genders={genders}")
+        
+        # Cleanup stale faces before computing analytics
+        if hasattr(face_tracker, 'cleanup_stale_faces'):
+            face_tracker.cleanup_stale_faces(frame_idx)
+            logger.info(f"Cleaned up stale faces, remaining: {len(face_tracker.tracked_faces)}")
+        
+        # Finalize analytics using face tracker data
+        tracker_analytics = face_tracker.get_analytics()
+        analytics.update({
+            "totalFaces": tracker_analytics["totalFaces"],
+            "ageDistribution": tracker_analytics["ageDistribution"],
+            "genderDistribution": tracker_analytics["genderDistribution"],
+            "averageFaces": tracker_analytics["totalFaces"],  # For unique faces, total = average
+            "uniqueFacesList": tracker_analytics["uniqueFacesList"]
+        })
+        
+        # Log final analytics for debugging
+        logger.info(f"Final analytics for job {job_id}:")
+        logger.info(f"  - Unique faces: {analytics['totalFaces']}")
+        logger.info(f"  - Male: {analytics['genderDistribution']['male']}, Female: {analytics['genderDistribution']['female']}")
+        logger.info(f"  - Age distribution: {analytics['ageDistribution']}")
+        logger.info(f"  - Processed {analytics['processedFrames']} frames with stride {sample_stride}")
 
         JOBS[job_id].update(status="completed", progress=100.0, analytics=analytics)
         if out_path and os.path.exists(out_path):
@@ -1104,7 +1274,14 @@ async def send_websocket_update(job_id: str, data: dict):
 
 
 @app.post("/video/upload", response_model=VideoJobCreateResponse)
-async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = File(...), confidence_threshold: float = 0.7, return_annotated: bool = True):
+async def upload_video(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    confidence_threshold: float = 0.7,
+    return_annotated: bool = True,
+    frame_stride: int = 1,
+    model: str = 'deepface',  # 'deepface' or 'insightface'
+):
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename")
     suffix = os.path.splitext(file.filename)[1].lower()
@@ -1124,7 +1301,15 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
         "input_path": input_path,
     }
 
-    background_tasks.add_task(_process_video_job, job_id, input_path, confidence_threshold, return_annotated)
+    background_tasks.add_task(
+        _process_video_job,
+        job_id,
+        input_path,
+        confidence_threshold,
+        return_annotated,
+        frame_stride,
+        model,
+    )
     return VideoJobCreateResponse(job_id=job_id, status="queued")
 
 
