@@ -23,10 +23,10 @@ import uuid
 import asyncio
 import threading
 
-from .deepface_detector import DeepFaceMTCNNDetector, FaceTracker
-from .insightface_detector import InsightFaceDetector
-from .image_annotation import draw_face_detection_results, draw_detection_summary, annotate_video_frame
-from .people_counter import PeopleCounter
+from deepface_detector import DeepFaceMTCNNDetector, FaceTracker
+from insightface_detector import InsightFaceDetector
+from image_annotation import draw_face_detection_results, draw_detection_summary, annotate_video_frame
+from people_counter import PeopleCounter
 
 # Configure logging
 logging.basicConfig(

@@ -1,5 +1,18 @@
 // API service to connect frontend to backend
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+// Automatically use same host as frontend, or fallback to env variable
+const getApiBaseUrl = () => {
+  // If env variable is set, use it
+  if (import.meta.env.VITE_API_URL) {
+    return import.meta.env.VITE_API_URL;
+  }
+
+  // For local development, use same hostname as frontend but port 8000
+  // This makes it work from phone over the network
+  const hostname = window.location.hostname;
+  return `http://${hostname}:8000`;
+};
+
+const API_BASE_URL = getApiBaseUrl();
 
 interface ImageAnalysisRequest {
   image: string; // base64 encoded image
@@ -324,7 +337,7 @@ class ApiService {
       // Try to get some real data from the backend
       const health = await this.healthCheck();
       const performance = await this.getPerformance();
-      
+
       // For now, we'll return a mock response with real backend connection verification
       // In a real implementation, you would have a dedicated /dashboard endpoint
       return {
@@ -378,7 +391,7 @@ class ApiService {
     try {
       // For now, use mock data but verify backend connection
       await this.healthCheck();
-      
+
       // In a real implementation, you would fetch from /stores endpoint
       return [
         {
@@ -441,7 +454,7 @@ class ApiService {
     try {
       // For now, use mock data but verify backend connection
       await this.healthCheck();
-      
+
       // In a real implementation, you would fetch from /stores/comparison endpoint
       return [
         {
