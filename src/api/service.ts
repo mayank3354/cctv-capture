@@ -1,5 +1,18 @@
 // API service to connect frontend to backend
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+// Automatically use same host as frontend, or fallback to env variable
+const getApiBaseUrl = () => {
+  // If env variable is set, use it
+  if (import.meta.env.VITE_API_URL) {
+    return import.meta.env.VITE_API_URL;
+  }
+
+  // For local development, use same hostname as frontend but port 8000
+  // This makes it work from phone over the network
+  const hostname = window.location.hostname;
+  return `http://${hostname}:8000`;
+};
+
+const API_BASE_URL = getApiBaseUrl();
 
 interface ImageAnalysisRequest {
   image: string; // base64 encoded image
@@ -85,6 +98,36 @@ interface PeopleJobResultResponse {
     [key: string]: any;
   };
   annotated_video_path?: string;
+}
+
+// Camera management types
+export interface CameraConfig {
+  id: string;
+  name: string;
+  rtsp_url: string;
+  brand: string;
+  enabled: boolean;
+  username?: string;
+  password?: string;
+  created_at: string;
+}
+
+export interface DiscoveredCamera {
+  ip_address: string;
+  port: number;
+  manufacturer: string;
+  model: string;
+  rtsp_urls: string[];
+  onvif_port: number;
+}
+
+export interface CameraStatus {
+  id: string;
+  name: string;
+  connected: boolean;
+  running: boolean;
+  last_frame_time: string | null;
+  reconnect_attempts: number;
 }
 
 interface ImageAnalysisResponse {
@@ -324,7 +367,7 @@ class ApiService {
       // Try to get some real data from the backend
       const health = await this.healthCheck();
       const performance = await this.getPerformance();
-      
+
       // For now, we'll return a mock response with real backend connection verification
       // In a real implementation, you would have a dedicated /dashboard endpoint
       return {
@@ -378,7 +421,7 @@ class ApiService {
     try {
       // For now, use mock data but verify backend connection
       await this.healthCheck();
-      
+
       // In a real implementation, you would fetch from /stores endpoint
       return [
         {
@@ -441,7 +484,7 @@ class ApiService {
     try {
       // For now, use mock data but verify backend connection
       await this.healthCheck();
-      
+
       // In a real implementation, you would fetch from /stores/comparison endpoint
       return [
         {
@@ -574,6 +617,124 @@ class ApiService {
       console.error('Real-time analysis failed:', error);
       throw error;
     }
+  }
+
+  // ========== Camera Management Methods ==========
+
+  async getCameras(): Promise<{ cameras: CameraConfig[], total: number }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras`);
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Get cameras failed:', error);
+      throw error;
+    }
+  }
+
+  async addCamera(config: Omit<CameraConfig, 'id' | 'created_at'>): Promise<{ camera: CameraConfig, status: CameraStatus }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Add camera failed:', error);
+      throw error;
+    }
+  }
+
+  async updateCamera(id: string, updates: Partial<CameraConfig>): Promise<{ camera: CameraConfig, status: CameraStatus }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Update camera failed:', error);
+      throw error;
+    }
+  }
+
+  async deleteCamera(id: string): Promise<void> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/${id}`, {
+        method: 'DELETE',
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+    } catch (error) {
+      console.error('Delete camera failed:', error);
+      throw error;
+    }
+  }
+
+  async getCameraStatus(id: string): Promise<CameraStatus> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/${id}/status`);
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Get camera status failed:', error);
+      throw error;
+    }
+  }
+
+  async discoverCameras(timeout: number = 5): Promise<{ discovered: DiscoveredCamera[], count: number }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/discover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timeout }),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Discover cameras failed:', error);
+      throw error;
+    }
+  }
+
+  async testCameraConnection(rtspUrl: string): Promise<{ success: boolean, message: string }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/test-connection`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rtsp_url: rtspUrl }),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Test camera connection failed:', error);
+      throw error;
+    }
+  }
+
+  getCameraStreamUrl(cameraId: string): string {
+    return `${this.baseUrl}/cameras/${cameraId}/stream`;
+  }
+
+  getCameraSnapshotUrl(cameraId: string): string {
+    return `${this.baseUrl}/cameras/${cameraId}/snapshot`;
   }
 }
 

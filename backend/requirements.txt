@@ -12,4 +12,7 @@ ultralytics>=8.3.0
 insightface>=0.7.3
 onnxruntime>=1.16.0
 
-
+# CCTV Camera Integration
+onvif-zeep>=0.2.12      # ONVIF protocol support
+zeep>=4.2.1              # SOAP library for ONVIF
+wsdiscovery>=2.0.0       # WS-Discovery for camera detection

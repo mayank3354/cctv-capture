@@ -23,10 +23,12 @@ import uuid
 import asyncio
 import threading
 
-from .deepface_detector import DeepFaceMTCNNDetector, FaceTracker
-from .insightface_detector import InsightFaceDetector
-from .image_annotation import draw_face_detection_results, draw_detection_summary, annotate_video_frame
-from .people_counter import PeopleCounter
+from deepface_detector import DeepFaceMTCNNDetector, FaceTracker
+from insightface_detector import InsightFaceDetector
+from image_annotation import draw_face_detection_results, draw_detection_summary, annotate_video_frame
+from people_counter import PeopleCounter
+from camera_manager import camera_manager, CameraConfig, RTSPCamera
+from onvif_discovery import discover_onvif_cameras, get_rtsp_url_template, test_rtsp_connection
 
 # Configure logging
 logging.basicConfig(
@@ -1504,9 +1506,340 @@ async def download_people_video(job_id: str):
         raise HTTPException(status_code=404, detail="Annotated video not found")
     return FileResponse(path, media_type="video/mp4", filename=os.path.basename(path))
 
+
+# ============================================================================
+# CAMERA MANAGEMENT ENDPOINTS
+# ============================================================================
+
+@app.get("/cameras")
+async def get_cameras():
+    """Get all configured cameras"""
+    try:
+        cameras = camera_manager.get_all_cameras()
+        return {
+            "cameras": [camera.model_dump() for camera in cameras],
+            "total": len(cameras)
+        }
+    except Exception as e:
+        logger.error(f"Error getting cameras: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/cameras")
+async def add_camera(config: CameraConfig):
+    """Add a new camera"""
+    try:
+        camera = camera_manager.add_camera(config)
+        return {
+            "message": "Camera added successfully",
+            "camera": camera.config.model_dump(),
+            "status": camera.get_status()
+        }
+    except Exception as e:
+        logger.error(f"Error adding camera: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/cameras/{camera_id}")
+async def get_camera(camera_id: str):
+    """Get camera by ID"""
+    camera = camera_manager.get_camera(camera_id)
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    
+    return {
+        "camera": camera.config.model_dump(),
+        "status": camera.get_status()
+    }
+
+
+@app.put("/cameras/{camera_id}")
+async def update_camera(camera_id: str, updates: Dict):
+    """Update camera configuration"""
+    try:
+        camera = camera_manager.update_camera(camera_id, updates)
+        if not camera:
+            raise HTTPException(status_code=404, detail="Camera not found")
+        
+        return {
+            "message": "Camera updated successfully",
+            "camera": camera.config.model_dump(),
+            "status": camera.get_status()
+        }
+    except Exception as e:
+        logger.error(f"Error updating camera: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/cameras/{camera_id}")
+async def delete_camera(camera_id: str):
+    """Remove a camera"""
+    try:
+        success = camera_manager.remove_camera(camera_id)
+        if not success:
+            raise HTTPException(status_code=404, detail="Camera not found")
+        
+        return {"message": "Camera removed successfully"}
+    except Exception as e:
+        logger.error(f"Error removing camera: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/cameras/{camera_id}/status")
+async def get_camera_status(camera_id: str):
+    """Get camera connection status"""
+    camera = camera_manager.get_camera(camera_id)
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    
+    return camera.get_status()
+
+
+@app.get("/cameras/status/all")
+async def get_all_camera_statuses():
+    """Get status of all cameras"""
+    return {
+        "statuses": camera_manager.get_all_statuses(),
+        "timestamp": datetime.now().isoformat()
+    }
+
+
+@app.get("/cameras/{camera_id}/stream")
+async def stream_camera(camera_id: str):
+    """
+    Stream live video from camera as MJPEG
+    Use with <img> tag: <img src="/cameras/{id}/stream">
+    """
+    camera = camera_manager.get_camera(camera_id)
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    
+    if not camera.is_connected:
+        raise HTTPException(status_code=503, detail="Camera not connected")
+    
+    from fastapi.responses import StreamingResponse
+    
+    async def generate():
+        """Generate MJPEG stream"""
+        while camera.is_connected and camera.is_running:
+            frame = camera.get_frame()
+            if frame is not None:
+                try:
+                    # Encode frame as JPEG
+                    _, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                    
+                    # Yield frame in MJPEG format
+                    yield (b'--frame\r\n'
+                           b'Content-Type: image/jpeg\r\n\r\n' + 
+                           buffer.tobytes() + b'\r\n')
+                    
+                    # Control frame rate (~30 FPS)
+                    await asyncio.sleep(0.033)
+                except Exception as e:
+                    logger.error(f"Error encoding frame: {e}")
+            else:
+                await asyncio.sleep(0.1)
+    
+    return StreamingResponse(
+        generate(),
+        media_type="multipart/x-mixed-replace; boundary=frame"
+    )
+
+
+@app.get("/cameras/{camera_id}/snapshot")
+async def get_camera_snapshot(camera_id: str):
+    """Get a single frame snapshot from camera"""
+    camera = camera_manager.get_camera(camera_id)
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    
+    frame = camera.get_frame()
+    if frame is None:
+        raise HTTPException(status_code=503, detail="No frame available")
+    
+    # Encode frame as JPEG
+    _, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    encoded = base64.b64encode(buffer).decode('utf-8')
+    
+    return {
+        "camera_id": camera_id,
+        "timestamp": datetime.now().isoformat(),
+        "image_base64": encoded,
+        "width": frame.shape[1],
+        "height": frame.shape[0]
+    }
+
+
+@app.post("/cameras/discover")
+async def discover_cameras(timeout: int = 5):
+    """
+    Discover ONVIF cameras on the local network
+    
+    Args:
+        timeout: Discovery timeout in seconds (default 5)
+    """
+    try:
+        logger.info(f"Starting camera discovery (timeout: {timeout}s)")
+        discovered = discover_onvif_cameras(timeout=timeout)
+        
+        # Add suggested RTSP URLs for each discovered camera
+        for camera in discovered:
+            suggested_urls = []
+            manufacturer_lower = camera.manufacturer.lower()
+            
+            if "hikvision" in manufacturer_lower:
+                suggested_urls.append(
+                    get_rtsp_url_template("hikvision", camera.ip_address)
+                )
+            elif "dahua" in manufacturer_lower:
+                suggested_urls.append(
+                    get_rtsp_url_template("dahua", camera.ip_address)
+                )
+            elif "cp" in manufacturer_lower and "plus" in manufacturer_lower:
+                suggested_urls.append(
+                    get_rtsp_url_template("cpplus", camera.ip_address)
+                )
+            else:
+                suggested_urls.append(
+                    get_rtsp_url_template("generic", camera.ip_address)
+                )
+            
+            camera.rtsp_urls = suggested_urls
+        
+        return {
+            "discovered": [cam.to_dict() for cam in discovered],
+            "count": len(discovered),
+            "timeout": timeout
+        }
+    except Exception as e:
+        logger.error(f"Error discovering cameras: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/cameras/test-connection")
+async def test_camera_connection(rtsp_url: str):
+    """
+    Test if an RTSP URL is accessible
+    
+    Args:
+        rtsp_url: Full RTSP URL with credentials
+    """
+    try:
+        success = test_rtsp_connection(rtsp_url, timeout=5)
+        return {
+            "success": success,
+            "rtsp_url": rtsp_url.split('@')[-1] if '@' in rtsp_url else rtsp_url,  # Hide credentials
+            "message": "Connection successful" if success else "Connection failed"
+        }
+    except Exception as e:
+        logger.error(f"Error testing connection: {e}")
+        return {
+            "success": False,
+            "message": str(e)
+        }
+
+
+@app.post("/cameras/{camera_id}/analyze")
+async def analyze_camera_stream(camera_id: str, duration: int = 10):
+    """
+    Run analytics on camera stream for specified duration
+    
+    Args:
+        camera_id: Camera ID
+        duration: Analysis duration in seconds (default 10)
+    """
+    camera = camera_manager.get_camera(camera_id)
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    
+    if not camera.is_connected:
+        raise HTTPException(status_code=503, detail="Camera not connected")
+    
+    # Collect faces over duration
+    face_tracker = FaceTracker()
+    start_time = time.time()
+    frame_count = 0
+    
+    while time.time() - start_time < duration:
+        frame = camera.get_frame()
+        if frame is not None:
+            # Detect faces
+            detections = detector.detect_faces(frame)
+            
+            # Track unique faces
+            for detection in detections:
+                # Get embedding if available
+                embedding = None
+                if hasattr(detection, 'embedding'):
+                    embedding = detection.embedding
+                
+                face_tracker.track_face_with_embedding(
+                    embedding=embedding,
+                    bbox=[detection.bbox[0], detection.bbox[1], 
+                          detection.bbox[2], detection.bbox[3]],
+                    face_data={
+                        'age': detection.age,
+                        'gender': detection.gender,
+                        'confidence': detection.confidence
+                    }
+                )
+            
+            frame_count += 1
+            face_tracker.cleanup_stale_faces(frame_count)
+        
+        await asyncio.sleep(0.1)
+    
+    # Get analytics
+    analytics = face_tracker.get_analytics()
+    analytics['duration_seconds'] = duration
+    analytics['frames_analyzed'] = frame_count
+    analytics['fps'] = frame_count / duration if duration > 0 else 0
+    
+    return {
+        "camera_id": camera_id,
+        "camera_name": camera.config.name,
+        "analytics": analytics,
+        "timestamp": datetime.now().isoformat()
+    }
+
+
+@app.get("/cameras/{camera_id}/start")
+async def start_camera(camera_id: str):
+    """Start a camera (if stopped)"""
+    camera = camera_manager.get_camera(camera_id)
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    
+    if camera.is_running:
+        return {"message": "Camera already running", "status": camera.get_status()}
+    
+    success = camera.start()
+    return {
+        "message": "Camera started" if success else "Failed to start camera",
+        "status": camera.get_status()
+    }
+
+
+@app.get("/cameras/{camera_id}/stop")
+async def stop_camera(camera_id: str):
+    """Stop a camera"""
+    camera = camera_manager.get_camera(camera_id)
+    if not camera:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    
+    camera.stop()
+    return {
+        "message": "Camera stopped",
+        "status": camera.get_status()
+    }
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Cleanup camera resources on shutdown"""
+    logger.info("Closing all camera streams...")
+    camera_manager.shutdown()
+
 if __name__ == "__main__":
     import uvicorn
-    logger.info("Starting CCTV Stores Analytics API...")
+    logger.info("🚀 Starting CCTV Stores Analytics API")
     uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
-
-

@@ -9,7 +9,7 @@ import numpy as np
 import time
 import logging
 from typing import List, Dict, Optional
-from .base_detector import BaseDetector, DetectionResult
+from base_detector import BaseDetector, DetectionResult
 
 logger = logging.getLogger(__name__)
 
