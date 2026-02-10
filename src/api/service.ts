@@ -100,6 +100,36 @@ interface PeopleJobResultResponse {
   annotated_video_path?: string;
 }
 
+// Camera management types
+export interface CameraConfig {
+  id: string;
+  name: string;
+  rtsp_url: string;
+  brand: string;
+  enabled: boolean;
+  username?: string;
+  password?: string;
+  created_at: string;
+}
+
+export interface DiscoveredCamera {
+  ip_address: string;
+  port: number;
+  manufacturer: string;
+  model: string;
+  rtsp_urls: string[];
+  onvif_port: number;
+}
+
+export interface CameraStatus {
+  id: string;
+  name: string;
+  connected: boolean;
+  running: boolean;
+  last_frame_time: string | null;
+  reconnect_attempts: number;
+}
+
 interface ImageAnalysisResponse {
   timestamp: string;
   image_info: {
@@ -587,6 +617,124 @@ class ApiService {
       console.error('Real-time analysis failed:', error);
       throw error;
     }
+  }
+
+  // ========== Camera Management Methods ==========
+
+  async getCameras(): Promise<{ cameras: CameraConfig[], total: number }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras`);
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Get cameras failed:', error);
+      throw error;
+    }
+  }
+
+  async addCamera(config: Omit<CameraConfig, 'id' | 'created_at'>): Promise<{ camera: CameraConfig, status: CameraStatus }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Add camera failed:', error);
+      throw error;
+    }
+  }
+
+  async updateCamera(id: string, updates: Partial<CameraConfig>): Promise<{ camera: CameraConfig, status: CameraStatus }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Update camera failed:', error);
+      throw error;
+    }
+  }
+
+  async deleteCamera(id: string): Promise<void> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/${id}`, {
+        method: 'DELETE',
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+    } catch (error) {
+      console.error('Delete camera failed:', error);
+      throw error;
+    }
+  }
+
+  async getCameraStatus(id: string): Promise<CameraStatus> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/${id}/status`);
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Get camera status failed:', error);
+      throw error;
+    }
+  }
+
+  async discoverCameras(timeout: number = 5): Promise<{ discovered: DiscoveredCamera[], count: number }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/discover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timeout }),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Discover cameras failed:', error);
+      throw error;
+    }
+  }
+
+  async testCameraConnection(rtspUrl: string): Promise<{ success: boolean, message: string }> {
+    try {
+      const response = await fetch(`${this.baseUrl}/cameras/test-connection`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rtsp_url: rtspUrl }),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('Test camera connection failed:', error);
+      throw error;
+    }
+  }
+
+  getCameraStreamUrl(cameraId: string): string {
+    return `${this.baseUrl}/cameras/${cameraId}/stream`;
+  }
+
+  getCameraSnapshotUrl(cameraId: string): string {
+    return `${this.baseUrl}/cameras/${cameraId}/snapshot`;
   }
 }
 

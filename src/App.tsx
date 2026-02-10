@@ -6,8 +6,9 @@ import { ComparisonPage } from './components/ComparisonPage';
 import { StoresPage } from './components/StoresPage';
 import { RealTimeAnalysis } from './components/RealTimeAnalysis';
 import { PeopleCountingPage } from './components/PeopleCountingPage';
+import { CameraManager } from './components/CameraManager';
 
-type TabType = 'dashboard' | 'upload' | 'comparison' | 'stores' | 'realtime' | 'people';
+type TabType = 'dashboard' | 'upload' | 'comparison' | 'stores' | 'realtime' | 'people' | 'cameras';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabType>('stores');
@@ -45,8 +46,8 @@ export default function App() {
           <button
             onClick={() => setActiveTab('dashboard')}
             className={`py-3 sm:py-4 px-3 sm:px-4 border-b-2 transition-colors whitespace-nowrap touch-manipulation ${activeTab === 'dashboard'
-                ? 'border-blue-500 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+              ? 'border-blue-500 text-white'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
           >
             <div className="flex items-center gap-2">
@@ -57,8 +58,8 @@ export default function App() {
           <button
             onClick={() => setActiveTab('upload')}
             className={`py-3 sm:py-4 px-3 sm:px-4 border-b-2 transition-colors whitespace-nowrap touch-manipulation ${activeTab === 'upload'
-                ? 'border-blue-500 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+              ? 'border-blue-500 text-white'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
           >
             <div className="flex items-center gap-2">
@@ -69,8 +70,8 @@ export default function App() {
           <button
             onClick={() => setActiveTab('people')}
             className={`py-3 sm:py-4 px-3 sm:px-4 border-b-2 transition-colors whitespace-nowrap touch-manipulation ${activeTab === 'people'
-                ? 'border-blue-500 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+              ? 'border-blue-500 text-white'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
           >
             <div className="flex items-center gap-2">
@@ -79,10 +80,22 @@ export default function App() {
             </div>
           </button>
           <button
+            onClick={() => setActiveTab('cameras')}
+            className={`py-3 sm:py-4 px-3 sm:px-4 border-b-2 transition-colors whitespace-nowrap touch-manipulation ${activeTab === 'cameras'
+              ? 'border-blue-500 text-white'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+          >
+            <div className="flex items-center gap-2">
+              <Video className="w-4 h-4" />
+              <span className="text-xs sm:text-sm">Cameras</span>
+            </div>
+          </button>
+          <button
             onClick={() => setActiveTab('comparison')}
             className={`py-3 sm:py-4 px-3 sm:px-4 border-b-2 transition-colors whitespace-nowrap touch-manipulation ${activeTab === 'comparison'
-                ? 'border-blue-500 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+              ? 'border-blue-500 text-white'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
           >
             <div className="flex items-center gap-2">
@@ -93,8 +106,8 @@ export default function App() {
           <button
             onClick={() => setActiveTab('stores')}
             className={`py-3 sm:py-4 px-3 sm:px-4 border-b-2 transition-colors whitespace-nowrap touch-manipulation ${activeTab === 'stores'
-                ? 'border-blue-500 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+              ? 'border-blue-500 text-white'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
           >
             <div className="flex items-center gap-2">
@@ -105,8 +118,8 @@ export default function App() {
           <button
             onClick={() => setActiveTab('realtime')}
             className={`py-3 sm:py-4 px-3 sm:px-4 border-b-2 transition-colors whitespace-nowrap touch-manipulation ${activeTab === 'realtime'
-                ? 'border-blue-500 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+              ? 'border-blue-500 text-white'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
           >
             <div className="flex items-center gap-2">
@@ -122,6 +135,7 @@ export default function App() {
         {activeTab === 'dashboard' && <Dashboard />}
         {activeTab === 'upload' && <UploadPage selectedStore={selectedStore} />}
         {activeTab === 'people' && <PeopleCountingPage selectedStore={selectedStore} />}
+        {activeTab === 'cameras' && <CameraManager />}
         {activeTab === 'comparison' && <ComparisonPage />}
         {activeTab === 'stores' && <StoresPage />}
         {activeTab === 'realtime' && <RealTimeAnalysis />}
